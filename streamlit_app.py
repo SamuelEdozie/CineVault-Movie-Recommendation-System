@@ -90,3 +90,66 @@ else:
     st.caption(
         "No movie selection is required for popularity-based recommendations."
     )
+
+# Popularity-based recommendations
+
+@st.cache_data
+def load_popularity_rankings():
+    rankings_path = (
+        Path(__file__).parent / "cinevault_popularity_rankings.csv"
+    )
+    return pd.read_csv(rankings_path)
+
+
+if method == "Popularity-based":
+
+    st.subheader("Top 10 Popularity-Based Recommendations")
+
+    if st.button("Get 10 Recommendations"):
+
+        popularity_rankings = load_popularity_rankings()
+
+        # Rank using the weighted scores from Section 3
+        top10 = (
+            popularity_rankings
+            .sort_values(
+                ["weighted_score", "rating_count", "movieId"],
+                ascending=[False, False, True]
+            )
+            .head(10)
+            .copy()
+        )
+
+        # Validate the recommendation results
+        assert len(top10) == 10
+        assert top10["movieId"].is_unique
+
+        # Prepare the results for display
+        results = top10[
+            [
+                "title",
+                "genres",
+                "rating_count",
+                "mean_rating",
+                "weighted_score"
+            ]
+        ].copy()
+
+        results.insert(0, "Rank", range(1, len(results) + 1))
+
+        results = results.rename(columns={
+            "title": "Movie",
+            "genres": "Genres",
+            "rating_count": "Number of Ratings",
+            "mean_rating": "Average Rating",
+            "weighted_score": "Weighted Score"
+        })
+
+        st.dataframe(
+            results.round(3),
+            hide_index=True,
+            width="stretch"
+        )
+
+        st.success("Top 10 recommendations generated successfully.")
+
