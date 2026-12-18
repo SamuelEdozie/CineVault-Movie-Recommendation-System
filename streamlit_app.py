@@ -114,6 +114,14 @@ st.write(
 )
 
 
+# Developer attribution and project source
+st.caption(
+    "Developed by **Samuel Edozie** | "
+    "[GitHub Profile](https://github.com/SamuelEdozie) | "
+    "[Project Repository](https://github.com/SamuelEdozie/CineVault-Movie-Recommendation-System)"
+)
+
+
 # Recommendation method selection
 
 st.subheader("Choose a Recommendation Method")
