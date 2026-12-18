@@ -5,6 +5,22 @@ import numpy as np
 from sklearn.preprocessing import MultiLabelBinarizer, normalize
 from sklearn.metrics.pairwise import cosine_similarity
 from scipy.sparse import load_npz
+import re
+
+
+# Format MovieLens titles for display and searching
+
+def format_movie_title(title):
+    match = re.fullmatch(
+        r"^(.*), (The|An|A)(?= \(|$)(.*)$",
+        title
+    )
+
+    if match:
+        movie_name, article, suffix = match.groups()
+        return f"{article} {movie_name}{suffix}"
+
+    return title
 
 
 st.set_page_config(
@@ -61,15 +77,22 @@ def load_movie_catalog():
 
 movie_catalog = load_movie_catalog()
 
+
+# Create user-friendly titles without modifying the original data
+movie_catalog["display_title"] = (
+    movie_catalog["title"].apply(format_movie_title)
+)
+
+
 # Show movie selection for similarity-based recommenders
 if method in ["Content-based", "Collaborative filtering"]:
 
     st.subheader("Select a Movie")
 
-    # Map each movie ID to its title
+    # Map movie IDs to user-friendly titles
     movie_titles = dict(zip(
         movie_catalog["movieId"],
-        movie_catalog["title"]
+        movie_catalog["display_title"]
     ))
 
     selected_movie_id = st.selectbox(
@@ -87,7 +110,7 @@ if method in ["Content-based", "Collaborative filtering"]:
             movie_catalog["movieId"] == selected_movie_id
         ].iloc[0]
 
-        st.write("**Selected movie:**", selected_movie["title"])
+        st.write("**Selected movie:**", selected_movie["display_title"])
         st.write("**Genres:**", selected_movie["genres"])
 
 else:
@@ -139,6 +162,7 @@ if method == "Popularity-based":
             ]
         ].copy()
 
+        results["title"] = results["title"].apply(format_movie_title)
         results.insert(0, "Rank", range(1, len(results) + 1))
 
         results = results.rename(columns={
@@ -307,6 +331,7 @@ if method == "Content-based":
             ]
         ].copy()
 
+        results["title"] = results["title"].apply(format_movie_title)
         results.insert(0, "Rank", range(1, len(results) + 1))
 
         results = results.rename(columns={
@@ -540,6 +565,7 @@ if method == "Collaborative filtering":
             ]
         ].copy()
 
+        results["title"] = results["title"].apply(format_movie_title)
         results.insert(0, "Rank", range(1, len(results) + 1))
 
         results = results.rename(columns={
