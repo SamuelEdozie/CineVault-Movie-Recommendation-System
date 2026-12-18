@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 from sklearn.preprocessing import MultiLabelBinarizer, normalize
 from sklearn.metrics.pairwise import cosine_similarity
+from scipy.sparse import load_npz
 
 
 st.set_page_config(
@@ -332,6 +333,241 @@ if method == "Content-based":
             st.info(
                 f"{fallback_count} recommendation(s) used "
                 "the popularity fallback."
+            )
+
+        st.success("Top 10 recommendations generated successfully.")
+
+
+# Load the collaborative filtering model from Section 5
+
+@st.cache_resource
+def load_collaborative_model():
+
+    data_dir = Path(__file__).parent
+
+    centered_matrix = load_npz(
+        data_dir / "cinevault_collab_centered.npz"
+    ).tocsr()
+
+    presence_matrix = load_npz(
+        data_dir / "cinevault_collab_presence.npz"
+    ).tocsr()
+
+    movie_ids = pd.read_csv(
+        data_dir / "cinevault_collab_movie_ids.csv"
+    )["movieId"].tolist()
+
+    catalog = load_movie_catalog().reset_index(drop=True)
+
+    # Ensure movie rows match the original Colab model
+    assert movie_ids == catalog["movieId"].tolist(), (
+        "Collaborative movie IDs do not match the catalog."
+    )
+
+    assert centered_matrix.shape == presence_matrix.shape
+    assert centered_matrix.shape[0] == len(movie_ids)
+
+    movie_id_to_row = {
+        int(movie_id): row
+        for row, movie_id in enumerate(movie_ids)
+    }
+
+    return centered_matrix, presence_matrix, movie_id_to_row
+
+
+# Item-based collaborative filtering recommendations
+
+def recommend_collaborative_movies_app(
+    movie_id, n=10, min_shared_users=5, min_candidate_ratings=20
+):
+
+    catalog = load_movie_catalog().reset_index(drop=True)
+
+    centered_matrix, presence_matrix, movie_id_to_row = (
+        load_collaborative_model()
+    )
+
+    movie_id = int(movie_id)
+
+    if movie_id not in movie_id_to_row:
+        raise ValueError("Movie ID not found.")
+
+    if not 1 <= n < len(catalog):
+        raise ValueError("Invalid recommendation count.")
+
+    selected_row = movie_id_to_row[movie_id]
+
+    # Calculate cosine similarity from user-centred ratings
+    similarity_scores = cosine_similarity(
+        centered_matrix.getrow(selected_row),
+        centered_matrix
+    ).ravel()
+
+    # Count the number of users who rated both movies
+    shared_users = (
+        presence_matrix
+        @ presence_matrix.getrow(selected_row).T
+    ).toarray().ravel().astype(int)
+
+    # Apply the same evidence thresholds as Section 5
+    eligible = (
+        (catalog["movieId"].to_numpy() != movie_id)
+        & (
+            catalog["rating_count"].to_numpy()
+            >= min_candidate_ratings
+        )
+        & (shared_users >= min_shared_users)
+        & (similarity_scores > 0)
+    )
+
+    candidates = catalog.loc[eligible].copy()
+
+    candidates["rating_similarity"] = similarity_scores[eligible]
+    candidates["genre_similarity"] = np.nan
+    candidates["shared_raters"] = shared_users[eligible]
+    candidates["recommendation_source"] = "Rating similarity"
+
+    candidates = (
+        candidates.sort_values(
+            [
+                "rating_similarity",
+                "shared_raters",
+                "rating_count",
+                "movieId"
+            ],
+            ascending=[False, False, False, True]
+        )
+        .head(n)
+        .copy()
+    )
+
+    # Fall back to genre recommendations when necessary
+    if len(candidates) < n:
+
+        backup_n = min(
+            len(catalog) - 1,
+            max(n * 4, 40)
+        )
+
+        backup = recommend_content_movies_app(
+            movie_id, n=backup_n
+        )
+
+        backup = backup.loc[
+            ~backup["movieId"].isin(candidates["movieId"])
+        ].head(n - len(candidates)).copy()
+
+        backup["rating_similarity"] = np.nan
+        backup["genre_similarity"] = backup["similarity_score"]
+        backup["shared_raters"] = 0
+
+        backup["recommendation_source"] = (
+            backup["recommendation_source"].replace({
+                "Genre similarity": "Genre fallback"
+            })
+        )
+
+        candidates = pd.concat(
+            [candidates, backup],
+            ignore_index=True
+        )
+
+    # Use popularity recommendations if still needed
+    if len(candidates) < n:
+
+        excluded_ids = set(candidates["movieId"]) | {movie_id}
+
+        extra = load_popularity_rankings().loc[
+            lambda df: ~df["movieId"].isin(excluded_ids)
+        ].head(n - len(candidates)).copy()
+
+        extra["rating_similarity"] = np.nan
+        extra["genre_similarity"] = np.nan
+        extra["shared_raters"] = 0
+        extra["recommendation_source"] = "Popularity fallback"
+
+        candidates = pd.concat(
+            [candidates, extra],
+            ignore_index=True
+        )
+
+    return candidates[
+        [
+            "movieId",
+            "title",
+            "genres",
+            "rating_count",
+            "rating_similarity",
+            "genre_similarity",
+            "shared_raters",
+            "recommendation_source"
+        ]
+    ].head(n).reset_index(drop=True)
+
+
+# Display collaborative filtering recommendations
+
+if method == "Collaborative filtering":
+
+    st.subheader("Top 10 Collaborative Filtering Recommendations")
+
+    if selected_movie_id is None:
+        st.caption("Select a movie to generate recommendations.")
+
+    elif st.button("Get 10 Recommendations", key="collab_button"):
+
+        collab_results = recommend_collaborative_movies_app(
+            selected_movie_id,
+            n=10
+        )
+
+        # Validate the recommendation output
+        assert len(collab_results) == 10
+        assert collab_results["movieId"].is_unique
+        assert selected_movie_id not in set(
+            collab_results["movieId"]
+        )
+
+        results = collab_results[
+            [
+                "title",
+                "genres",
+                "rating_count",
+                "rating_similarity",
+                "genre_similarity",
+                "shared_raters",
+                "recommendation_source"
+            ]
+        ].copy()
+
+        results.insert(0, "Rank", range(1, len(results) + 1))
+
+        results = results.rename(columns={
+            "title": "Movie",
+            "genres": "Genres",
+            "rating_count": "Number of Ratings",
+            "rating_similarity": "Rating Similarity",
+            "genre_similarity": "Genre Similarity",
+            "shared_raters": "Shared Raters",
+            "recommendation_source": "Recommendation Source"
+        })
+
+        st.dataframe(
+            results.round(3),
+            hide_index=True,
+            width="stretch"
+        )
+
+        fallback_count = (
+            collab_results["recommendation_source"]
+            .str.contains("fallback", case=False, na=False)
+            .sum()
+        )
+
+        if fallback_count:
+            st.info(
+                f"{fallback_count} recommendation(s) used "
+                "a fallback because rating evidence was limited."
             )
 
         st.success("Top 10 recommendations generated successfully.")
