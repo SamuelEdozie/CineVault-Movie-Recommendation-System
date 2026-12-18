@@ -1,6 +1,9 @@
 import streamlit as st
 import pandas as pd
 from pathlib import Path
+import numpy as np
+from sklearn.preprocessing import MultiLabelBinarizer, normalize
+from sklearn.metrics.pairwise import cosine_similarity
 
 
 st.set_page_config(
@@ -150,6 +153,186 @@ if method == "Popularity-based":
             hide_index=True,
             width="stretch"
         )
+
+        st.success("Top 10 recommendations generated successfully.")
+
+
+# Content-based recommendation model
+
+@st.cache_resource
+def build_genre_model():
+
+    catalog = load_movie_catalog().reset_index(drop=True)
+
+    # Convert genre strings into lists
+    genre_lists = catalog["genres"].fillna(
+        "(no genres listed)"
+    ).apply(
+        lambda genres: (
+            [] if genres == "(no genres listed)"
+            else genres.split("|")
+        )
+    )
+
+    # Apply the same genre encoding used in Section 4
+    encoder = MultiLabelBinarizer(sparse_output=True)
+
+    genre_matrix = encoder.fit_transform(genre_lists)
+
+    genre_features = normalize(
+        genre_matrix,
+        norm="l2",
+        axis=1
+    )
+
+    movie_id_to_row = {
+        int(movie_id): row
+        for row, movie_id in enumerate(catalog["movieId"])
+    }
+
+    return genre_features, movie_id_to_row
+
+
+def recommend_content_movies_app(movie_id, n=10):
+
+    catalog = load_movie_catalog().reset_index(drop=True)
+
+    genre_features, movie_id_to_row = build_genre_model()
+
+    movie_id = int(movie_id)
+
+    if movie_id not in movie_id_to_row:
+        raise ValueError("Movie ID not found.")
+
+    selected_row = movie_id_to_row[movie_id]
+
+    # Calculate cosine similarity against the movie catalog
+    similarity_scores = cosine_similarity(
+        genre_features[selected_row],
+        genre_features
+    ).ravel()
+
+    similarity_scores = np.round(
+        np.clip(similarity_scores, 0.0, 1.0),
+        12
+    )
+
+    # Exclude selected movie and movies with no genre overlap
+    candidates = catalog.loc[
+        (catalog["movieId"] != movie_id)
+        & (similarity_scores > 0)
+    ].copy()
+
+    candidates["similarity_score"] = (
+        similarity_scores[candidates.index]
+    )
+
+    # Rank by similarity, rating count and movie ID
+    candidates = (
+        candidates
+        .sort_values(
+            ["similarity_score", "rating_count", "movieId"],
+            ascending=[False, False, True]
+        )
+        .head(n)
+        .copy()
+    )
+
+    candidates["recommendation_source"] = "Genre similarity"
+
+    # Use popularity recommendations if genres are insufficient
+    if len(candidates) < n:
+
+        excluded_ids = set(candidates["movieId"]) | {movie_id}
+
+        popularity_rankings = load_popularity_rankings()
+
+        fallback = popularity_rankings.loc[
+            ~popularity_rankings["movieId"].isin(excluded_ids)
+        ].head(n - len(candidates))[
+            ["movieId", "title", "genres", "rating_count"]
+        ].copy()
+
+        fallback["similarity_score"] = 0.0
+        fallback["recommendation_source"] = "Popularity fallback"
+
+        candidates = pd.concat(
+            [candidates, fallback],
+            ignore_index=True
+        )
+
+    return candidates[
+        [
+            "movieId",
+            "title",
+            "genres",
+            "rating_count",
+            "similarity_score",
+            "recommendation_source"
+        ]
+    ].reset_index(drop=True)
+
+
+# Display content-based recommendations
+
+if method == "Content-based":
+
+    st.subheader("Top 10 Content-Based Recommendations")
+
+    if selected_movie_id is None:
+        st.caption("Select a movie to generate recommendations.")
+
+    elif st.button("Get 10 Recommendations", key="content_button"):
+
+        content_results = recommend_content_movies_app(
+            selected_movie_id,
+            n=10
+        )
+
+        # Validate the recommendation output
+        assert len(content_results) == 10
+        assert content_results["movieId"].is_unique
+        assert selected_movie_id not in set(
+            content_results["movieId"]
+        )
+
+        results = content_results[
+            [
+                "title",
+                "genres",
+                "rating_count",
+                "similarity_score",
+                "recommendation_source"
+            ]
+        ].copy()
+
+        results.insert(0, "Rank", range(1, len(results) + 1))
+
+        results = results.rename(columns={
+            "title": "Movie",
+            "genres": "Genres",
+            "rating_count": "Number of Ratings",
+            "similarity_score": "Cosine Similarity",
+            "recommendation_source": "Recommendation Source"
+        })
+
+        st.dataframe(
+            results.round(3),
+            hide_index=True,
+            width="stretch"
+        )
+
+        fallback_count = (
+            content_results["recommendation_source"]
+            .eq("Popularity fallback")
+            .sum()
+        )
+
+        if fallback_count:
+            st.info(
+                f"{fallback_count} recommendation(s) used "
+                "the popularity fallback."
+            )
 
         st.success("Top 10 recommendations generated successfully.")
 
