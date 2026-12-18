@@ -1,6 +1,13 @@
 import streamlit as st
 
-st.title("🎈 My new app")
+st.set_page_config(
+    page_title="CineVault Movie Recommendation System",
+    layout="wide"
+)
+
+st.title(" CineVault Movie Recommendation System")
+
 st.write(
-    "Let's start building! For help and inspiration, head over to [docs.streamlit.io](https://docs.streamlit.io/)."
+    "Discover movies using popularity-based, "
+    "content-based and collaborative filtering recommendations."
 )
