@@ -23,6 +23,84 @@ def format_movie_title(title):
     return title
 
 
+# Format genres for display without changing the original data
+def format_genres(genres):
+    if pd.isna(genres) or genres == "(no genres listed)":
+        return "Not specified"
+
+    return ", ".join(genres.split("|"))
+
+
+# Explain the recommendation results to users
+def show_recommendation_reasons(recommendations, method, selected_movie=None):
+
+    with st.expander("Why were these movies recommended?"):
+
+        if method == "Popularity-based":
+            st.caption(
+                "Weighted ratings balance average user ratings "
+                "with the number of ratings a movie received."
+            )
+        else:
+            st.caption(
+                "Similarity measures relationships between movies, "
+                "not the probability that you will enjoy them."
+            )
+
+        selected_genres = set()
+
+        if selected_movie is not None:
+            genres = selected_movie["genres"]
+
+            if pd.notna(genres) and genres != "(no genres listed)":
+                selected_genres = set(genres.split("|"))
+
+        for _, movie in recommendations.head(5).iterrows():
+
+            title = format_movie_title(movie["title"])
+
+            if method == "Popularity-based":
+                reason = (
+                    f"Average rating: {movie['mean_rating']:.3f}/5 "
+                    f"from {int(movie['rating_count'])} ratings. "
+                    f"Weighted score: {movie['weighted_score']:.3f}."
+                )
+
+            elif movie["recommendation_source"] == "Rating similarity":
+                reason = (
+                    f"Similar audience rating patterns. "
+                    f"Cosine similarity: {movie['rating_similarity']:.3f}. "
+                    f"Shared raters: {int(movie['shared_raters'])}."
+                )
+
+            elif movie["recommendation_source"] in [
+                "Genre similarity", "Genre fallback"
+            ]:
+                movie_genres = set(str(movie["genres"]).split("|"))
+                shared_genres = sorted(selected_genres & movie_genres)
+
+                reason = (
+                    "Shared genres: " + ", ".join(shared_genres) + "."
+                )
+
+                if movie["recommendation_source"] == "Genre fallback":
+                    reason += (
+                        " Used because collaborative rating "
+                        "evidence was insufficient."
+                    )
+
+            else:
+                reason = (
+                    "Recommended through weighted popularity rankings "
+                    "because similarity evidence was insufficient."
+                )
+
+            st.markdown(f"**{title}**: {reason}")
+
+        st.caption("Showing explanations for the top five recommendations.")
+
+
+
 st.set_page_config(
     page_title="CineVault Movie Recommendation System",
     layout="wide"
@@ -63,7 +141,7 @@ method_descriptions = {
     )
 }
 
-st.info(method_descriptions[method])
+st.caption(method_descriptions[method])
 
 
 # Load the movie catalog
@@ -111,7 +189,7 @@ if method in ["Content-based", "Collaborative filtering"]:
         ].iloc[0]
 
         st.write("**Selected movie:**", selected_movie["display_title"])
-        st.write("**Genres:**", selected_movie["genres"])
+        st.write("**Genres:**", format_genres(selected_movie["genres"]))
 
 else:
     st.caption(
@@ -163,6 +241,8 @@ if method == "Popularity-based":
         ].copy()
 
         results["title"] = results["title"].apply(format_movie_title)
+        results["genres"] = results["genres"].apply(format_genres)
+
         results.insert(0, "Rank", range(1, len(results) + 1))
 
         results = results.rename(columns={
@@ -176,14 +256,22 @@ if method == "Popularity-based":
         st.dataframe(
             results.round(3),
             hide_index=True,
-            width="stretch"
+            width="stretch",
+            column_config={
+                "Average Rating": st.column_config.NumberColumn(
+                    "Average Rating", format="%.3f"
+                ),
+                "Weighted Score": st.column_config.NumberColumn(
+                    "Weighted Score", format="%.3f"
+                )
+            }
         )
-
-        st.success("Top 10 recommendations generated successfully.")
+        # Display recommendation explanations below the table
+        show_recommendation_reasons(top10, "Popularity-based")
+        
 
 
 # Content-based recommendation model
-
 @st.cache_resource
 def build_genre_model():
 
@@ -332,6 +420,17 @@ if method == "Content-based":
         ].copy()
 
         results["title"] = results["title"].apply(format_movie_title)
+        results["genres"] = results["genres"].apply(format_genres)
+
+        # Format content-based similarity scores for display
+        results["similarity_score"] = [
+            f"{score:.3f}" if source == "Genre similarity" else "N/A"
+            for score, source in zip(
+                results["similarity_score"],
+                results["recommendation_source"]
+            )
+        ]
+
         results.insert(0, "Rank", range(1, len(results) + 1))
 
         results = results.rename(columns={
@@ -343,9 +442,14 @@ if method == "Content-based":
         })
 
         st.dataframe(
-            results.round(3),
+            results,
             hide_index=True,
             width="stretch"
+        )
+          
+        # Display recommendation explanations below the table
+        show_recommendation_reasons(
+            content_results, "Content-based", selected_movie
         )
 
         fallback_count = (
@@ -360,7 +464,7 @@ if method == "Content-based":
                 "the popularity fallback."
             )
 
-        st.success("Top 10 recommendations generated successfully.")
+        
 
 
 # Load the collaborative filtering model from Section 5
@@ -566,6 +670,23 @@ if method == "Collaborative filtering":
         ].copy()
 
         results["title"] = results["title"].apply(format_movie_title)
+        results["genres"] = results["genres"].apply(format_genres)
+        
+        # Format similarity scores only in the display copy
+        for score_column in ["rating_similarity", "genre_similarity"]:
+            results[score_column] = results[score_column].map(
+                lambda score: f"{score:.3f}" if pd.notna(score) else "N/A"
+            )
+
+        # Shared raters are only relevant to rating-based results
+        results["shared_raters"] = [
+            str(int(count)) if source == "Rating similarity" else "Not used"
+            for count, source in zip(
+                results["shared_raters"],
+                results["recommendation_source"]
+            )
+        ]
+        
         results.insert(0, "Rank", range(1, len(results) + 1))
 
         results = results.rename(columns={
@@ -579,9 +700,14 @@ if method == "Collaborative filtering":
         })
 
         st.dataframe(
-            results.round(3),
+            results,
             hide_index=True,
             width="stretch"
+        )
+
+        # Display recommendation explanations below the table
+        show_recommendation_reasons(
+            collab_results, "Collaborative filtering", selected_movie
         )
 
         fallback_count = (
@@ -596,5 +722,5 @@ if method == "Collaborative filtering":
                 "a fallback because rating evidence was limited."
             )
 
-        st.success("Top 10 recommendations generated successfully.")
+        
 
