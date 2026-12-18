@@ -96,6 +96,22 @@ In the tested application:
 
 These scores describe the respective ranking or similarity methods. They are not probabilities that a user will enjoy a movie.
 
+
+## Application Screenshots
+
+### Popularity-Based Recommendations
+
+![CineVault popularity-based recommendations](screenshots/popularity-based.png)
+
+### Content-Based Recommendations
+
+![CineVault content-based recommendations](screenshots/content-based.png)
+
+### Collaborative Filtering Recommendations
+
+![CineVault collaborative filtering recommendations](screenshots/collaborative-filtering.png)
+
+
 ## Streamlit Application Features
 
 - Three selectable recommendation methods.
